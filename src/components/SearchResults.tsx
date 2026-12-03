@@ -109,7 +109,7 @@ export default function SearchResults() {
           Search
         </h1>
         <p className="mt-2 text-sm text-neutral-600">
-          Find products by name across the whole store.
+          Find products by name or product ID across the whole store.
         </p>
 
         <form
@@ -122,7 +122,7 @@ export default function SearchResults() {
             type="search"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Search products"
+            placeholder="Search products or product ID"
             aria-label="Search products"
             className="w-full bg-transparent text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none"
             autoFocus

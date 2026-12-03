@@ -5,11 +5,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { Product } from "@/data/products";
 import {
+  allColorsAcrossGroups,
+  colorChoiceInGroup,
   colorDisplayName,
   colorsForSelection,
   colorSwatchBackground,
+  groupVariantsByLabel,
   piecesFromPackLabel,
-  stockForColorChoice,
+  type FlatColorChoice,
 } from "@/data/products";
 import { useCart } from "@/context/CartContext";
 import { formatNaira } from "@/lib/format";
@@ -30,10 +33,10 @@ export default function ProductDetailClient({ product }: { product: Product }) {
   const searchParams = useSearchParams();
   const optionsRef = useRef<HTMLDivElement>(null);
   const gallery = product.images?.length ? product.images : [product.image];
-  const variants = product.variants ?? [];
-  const hasOptions = variants.length > 0;
+  const groupedVariants = useMemo(() => groupVariantsByLabel(product), [product]);
+  const hasOptions = groupedVariants.length > 0;
   const forcePick = searchParams.get("pick") === "1";
-  const optionLooksLikeSize = variants.some((v) => {
+  const optionLooksLikeSize = groupedVariants.some((v) => {
     const t = v.label.trim();
     return /^\d{2,3}$/.test(t) || /^age\s*\d+/i.test(t) || /^(xxs|xs|s|m|l|xl|xxl|xxxl)$/i.test(t);
   });
@@ -42,23 +45,45 @@ export default function ProductDetailClient({ product }: { product: Product }) {
 
   const [activeImage, setActiveImage] = useState(gallery[0] ?? product.image);
   const [color, setColor] = useState<string | undefined>(undefined);
-  const [variantId, setVariantId] = useState<string | undefined>(undefined);
+  const [selectedSizeKey, setSelectedSizeKey] = useState<string | undefined>(undefined);
   const [qty, setQty] = useState(1);
   const [added, setAdded] = useState(false);
   const [limitMsg, setLimitMsg] = useState("");
 
-  const selectedVariant = useMemo(
-    () => (variantId ? variants.find((v) => v.id === variantId) : undefined),
-    [variants, variantId]
+  const selectedGroup = useMemo(
+    () => (selectedSizeKey ? groupedVariants.find((v) => v.key === selectedSizeKey) : undefined),
+    [groupedVariants, selectedSizeKey]
   );
 
-  const availableColors = useMemo(
-    () => colorsForSelection(product, selectedVariant),
-    [product, selectedVariant]
+  const allVariantColors = useMemo(
+    () => allColorsAcrossGroups(groupedVariants),
+    [groupedVariants]
   );
+
+  const availableColors = useMemo((): FlatColorChoice[] => {
+    if (!hasOptions) return colorsForSelection(product, undefined);
+    if (selectedGroup) {
+      // Show all product colors, with stock scoped to the selected size.
+      if (!allVariantColors.length) return selectedGroup.colors;
+      return allVariantColors.map((entry) => {
+        const hit = colorChoiceInGroup(selectedGroup, entry.color);
+        return hit
+          ? hit
+          : { color: entry.color, stock: 0, variantId: selectedGroup.variantId };
+      });
+    }
+    return allVariantColors;
+  }, [hasOptions, selectedGroup, allVariantColors, product]);
   const hasColors = availableColors.length > 0;
-  const colorPickerReady = !hasOptions || Boolean(selectedVariant);
-  const showColorPicker = hasColors && colorPickerReady;
+  const showColorPicker = hasColors;
+
+  const selectedColorChoice = useMemo(
+    () =>
+      selectedGroup && color
+        ? colorChoiceInGroup(selectedGroup, color)
+        : undefined,
+    [selectedGroup, color]
+  );
 
   useEffect(() => {
     if (!forcePick) return;
@@ -74,41 +99,42 @@ export default function ProductDetailClient({ product }: { product: Product }) {
     optionsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [forcePick, hasOptions, hasColors, optionWord]);
 
-  useEffect(() => {
-    if (!color) return;
-    if (!availableColors.some((c) => c.color === color)) setColor(undefined);
-  }, [availableColors, color]);
-
-  const unitPrice = hasOptions ? selectedVariant?.price ?? product.price : product.price;
-  const colorStock = stockForColorChoice(
-    selectedVariant,
-    color,
-    product.stock ?? 0
-  );
+  const resolvedVariantId = hasOptions
+    ? selectedColorChoice?.variantId ?? selectedGroup?.variantId
+    : undefined;
+  const unitPrice = hasOptions
+    ? selectedColorChoice?.price ?? selectedGroup?.price ?? product.price
+    : product.price;
   const rawStock = hasOptions
-    ? showColorPicker && color
-      ? colorStock
-      : selectedVariant?.stock ?? 0
+    ? selectedGroup
+      ? showColorPicker && color
+        ? selectedColorChoice?.stock ?? 0
+        : selectedGroup.stock
+      : color
+        ? allVariantColors.find(
+            (c) => c.color.trim().toLowerCase() === color.trim().toLowerCase()
+          )?.stock ?? 0
+        : product.stock ?? 0
     : product.stock ?? 0;
-  const needsSize = hasOptions && !selectedVariant;
-  // Color required only when sizes exist and this choice has colors.
+  const needsSize = hasOptions && !selectedGroup;
+  // Color required when sizes have per-color stock.
   const needsColor = hasOptions && showColorPicker && !color;
   const choiceReady = !needsSize && !needsColor;
   /** Absolute max for this size/color line (stock ∩ maxPerOrder). */
   const choiceCap = hasOptions
-    ? selectedVariant
+    ? selectedGroup
       ? purchaseCap(
           showColorPicker
-            ? stockForColorChoice(selectedVariant, color, selectedVariant.stock)
-            : selectedVariant.stock,
-          selectedVariant.maxPerOrder
+            ? selectedColorChoice?.stock ?? 0
+            : selectedGroup.stock,
+          selectedColorChoice?.maxPerOrder ?? selectedGroup.maxPerOrder
         )
       : 0
     : purchaseCap(product.stock ?? 0);
   const inCartForChoice = choiceReady
     ? choiceQuantity({
         productId: product.id,
-        variantId: hasOptions ? selectedVariant?.id : undefined,
+        variantId: resolvedVariantId,
         color,
       })
     : 0;
@@ -119,7 +145,7 @@ export default function ProductDetailClient({ product }: { product: Product }) {
   const priceMax = product.priceMax ?? product.price;
   const showRange = hasOptions && priceMin !== priceMax;
 
-  const pieces = selectedVariant ? piecesFromPackLabel(selectedVariant.label) : null;
+  const pieces = selectedGroup ? piecesFromPackLabel(selectedGroup.label) : null;
   const perPiece = pieces && pieces > 1 ? unitPrice / pieces : null;
 
   const hasDiscount =
@@ -138,7 +164,7 @@ export default function ProductDetailClient({ product }: { product: Product }) {
       return;
     }
     setQty((q) => Math.min(Math.max(1, q), availableStock));
-  }, [variantId, color, availableStock]);
+  }, [selectedSizeKey, color, availableStock]);
 
   const canAdd = availableStock > 0 && choiceReady;
 
@@ -157,12 +183,12 @@ export default function ProductDetailClient({ product }: { product: Product }) {
       return;
     }
 
-    const packLabel = selectedVariant?.label;
+    const packLabel = selectedGroup?.label;
     const safeQty = Math.min(qty, availableStock);
     const result = addItem(
       {
         productId: product.id,
-        variantId: hasOptions ? selectedVariant?.id : undefined,
+        variantId: resolvedVariantId,
         variantLabel: packLabel,
         size: packLabel,
         brand: product.brand,
@@ -186,7 +212,7 @@ export default function ProductDetailClient({ product }: { product: Product }) {
     setAdded(true);
     setLimitMsg("");
     // Clear choice so they can immediately pick another size/color.
-    setVariantId(undefined);
+    setSelectedSizeKey(undefined);
     setColor(undefined);
     setQty(1);
     window.setTimeout(() => setAdded(false), 1800);
@@ -272,9 +298,9 @@ export default function ProductDetailClient({ product }: { product: Product }) {
           ) : (
             <p className="text-xl font-semibold text-[#4B0A6B]">{formatNaira(unitPrice)}</p>
           )}
-          {showRange && selectedVariant && (
+          {showRange && selectedGroup && (
             <p className="text-sm text-neutral-600">
-              {selectedVariant.label}:{" "}
+              {selectedGroup.label}:{" "}
               <span className="font-semibold text-neutral-900">{formatNaira(unitPrice)}</span>
             </p>
           )}
@@ -313,7 +339,7 @@ export default function ProductDetailClient({ product }: { product: Product }) {
           <div className="flex flex-wrap gap-x-2">
             <dt className="text-neutral-500">Availability</dt>
             <dd className="font-medium">
-              {!hasOptions || selectedVariant ? (
+              {!hasOptions || selectedGroup ? (
                 rawStock > 0 ? (
                   <span className="text-green-700">{rawStock} in stock</span>
                 ) : (
@@ -337,24 +363,26 @@ export default function ProductDetailClient({ product }: { product: Product }) {
               role="radiogroup"
               aria-label={optionTitle}
             >
-              {variants.map((v) => {
-                const selected = selectedVariant?.id === v.id;
-                const soldOut = v.stock <= 0;
+              {groupedVariants.map((v) => {
+                const selected = selectedGroup?.key === v.key;
+                const stockForCurrentColor = color
+                  ? colorChoiceInGroup(v, color)?.stock ?? 0
+                  : v.stock;
+                const soldOut = stockForCurrentColor <= 0;
                 return (
                   <button
-                    key={v.id}
+                    key={v.key}
                     type="button"
                     role="radio"
                     aria-checked={selected}
                     aria-label={
                       soldOut
                         ? `${v.label}, sold out`
-                        : `${v.label}, ${v.stock} in stock`
+                        : `${v.label}, ${stockForCurrentColor} in stock`
                     }
-                    disabled={soldOut}
+                    disabled={soldOut && !selected}
                     onClick={() => {
-                      setVariantId(v.id);
-                      setColor(undefined);
+                      setSelectedSizeKey(selected ? undefined : v.key);
                       setLimitMsg("");
                     }}
                     className={`flex min-h-[3.25rem] flex-col items-center justify-center rounded-xl border px-2 py-2 text-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -375,7 +403,7 @@ export default function ProductDetailClient({ product }: { product: Product }) {
                             : "text-neutral-500"
                       }`}
                     >
-                      {soldOut ? "Sold out" : `${v.stock} left`}
+                      {soldOut ? "Sold out" : `${stockForCurrentColor} left`}
                     </span>
                   </button>
                 );
@@ -410,9 +438,9 @@ export default function ProductDetailClient({ product }: { product: Product }) {
                         ? `${label}, sold out`
                         : `${label}, ${entry.stock} in stock`
                     }
-                    disabled={soldOut}
+                    disabled={soldOut && !selected}
                     onClick={() => {
-                      setColor(entry.color);
+                      setColor(selected ? undefined : entry.color);
                       setLimitMsg("");
                     }}
                     className={`inline-flex items-center gap-2 rounded-full border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -461,7 +489,7 @@ export default function ProductDetailClient({ product }: { product: Product }) {
               <button
                 key={n}
                 type="button"
-                disabled={!selectedVariant && hasOptions ? true : n > availableStock}
+                disabled={!selectedGroup && hasOptions ? true : n > availableStock}
                 onClick={() => {
                   if (n > availableStock) {
                     setLimitMsg(

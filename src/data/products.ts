@@ -81,6 +81,137 @@ export type FlatColorChoice = ProductVariantColor & {
   maxPerOrder?: number;
 };
 
+export type GroupedVariantOption = {
+  /** Normalized key (lowercase trimmed label). */
+  key: string;
+  /** Display label (e.g. "39", "M", "10 pieces"). */
+  label: string;
+  /** Combined stock across all underlying variants for this size/option. */
+  stock: number;
+  /** Lowest price across underlying variants for this size/option. */
+  price: number;
+  /** Fallback variant id when no per-color variant is selected. */
+  variantId: string;
+  maxPerOrder?: number;
+  /** Merged colors for this size/option, each linked to its exact variantId. */
+  colors: FlatColorChoice[];
+};
+
+/**
+ * Group product variants by size/option label so duplicate size rows
+ * (e.g. one row per color) render as ONE size button, and picking that
+ * size reveals all available colors for it.
+ */
+export function groupVariantsByLabel(product: Product): GroupedVariantOption[] {
+  const variants = product.variants ?? [];
+  if (!variants.length) return [];
+
+  const productColors = Array.isArray(product.colors)
+    ? product.colors.map((c) => String(c).trim()).filter(Boolean)
+    : [];
+  const anyVariantHasColors = variants.some(
+    (v) => Array.isArray(v.colors) && v.colors.length > 0
+  );
+
+  const map = new Map<string, GroupedVariantOption>();
+
+  for (const v of variants) {
+    const label = v.label.trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+
+    const own = normalizeVariantColors(v.colors);
+    const variantColors: FlatColorChoice[] = own.length
+      ? own.map((c) => ({
+          color: c.color,
+          stock: own.every((x) => x.stock <= 0) && v.stock > 0 ? v.stock : c.stock,
+          variantId: v.id,
+          price: v.price,
+          maxPerOrder: v.maxPerOrder,
+        }))
+      : !anyVariantHasColors && productColors.length > 0
+        ? productColors.map((color) => ({
+            color,
+            stock: v.stock,
+            variantId: v.id,
+            price: v.price,
+            maxPerOrder: v.maxPerOrder,
+          }))
+        : [];
+
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, {
+        key,
+        label,
+        stock: Math.max(0, v.stock),
+        price: v.price,
+        variantId: v.id,
+        maxPerOrder: v.maxPerOrder,
+        colors: [...variantColors],
+      });
+    } else {
+      const prevStock = existing.stock;
+      existing.stock += Math.max(0, v.stock);
+      existing.price = Math.min(existing.price, v.price);
+      if (prevStock <= 0 && v.stock > 0) {
+        existing.variantId = v.id;
+      }
+      if (v.maxPerOrder && v.maxPerOrder > 0) {
+        existing.maxPerOrder = Math.max(existing.maxPerOrder ?? 0, v.maxPerOrder);
+      }
+      for (const c of variantColors) {
+        const hit = existing.colors.find(
+          (x) => x.color.trim().toLowerCase() === c.color.trim().toLowerCase()
+        );
+        if (!hit) {
+          existing.colors.push({ ...c });
+        } else if (c.stock > hit.stock) {
+          hit.stock = c.stock;
+          hit.variantId = c.variantId;
+          hit.price = c.price;
+          hit.maxPerOrder = c.maxPerOrder;
+        }
+      }
+    }
+  }
+
+  return [...map.values()];
+}
+
+/**
+ * All unique colors across grouped size options, with combined stock
+ * across every size (used for bidirectional Color <-> Size selection).
+ */
+export function allColorsAcrossGroups(
+  groups: GroupedVariantOption[]
+): ProductVariantColor[] {
+  const map = new Map<string, ProductVariantColor>();
+  for (const g of groups) {
+    for (const c of g.colors) {
+      const key = c.color.trim().toLowerCase();
+      if (!key) continue;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, { color: c.color, stock: Math.max(0, c.stock) });
+      } else {
+        existing.stock += Math.max(0, c.stock);
+      }
+    }
+  }
+  return [...map.values()];
+}
+
+/** Look up a color choice inside a grouped size option (case-insensitive). */
+export function colorChoiceInGroup(
+  group: GroupedVariantOption | undefined,
+  color: string | undefined
+): FlatColorChoice | undefined {
+  if (!group || !color) return undefined;
+  const needle = color.trim().toLowerCase();
+  return group.colors.find((c) => c.color.trim().toLowerCase() === needle);
+}
+
 /**
  * Flatten all variant colors into one list (for bags / products whose
  * "options" are really color SKUs labeled "1").
@@ -206,12 +337,12 @@ export function productPageHref(product: Product, pick = false): string {
   return `${base}${base.includes("?") ? "&" : "?"}pick=1`;
 }
 
-/** Size labels for cards (prefer in-stock; fall back to all so the list still shows). */
+/** Size labels for cards (deduplicated; prefer in-stock, fall back to all). */
 export function productSizeLabels(product: Product): string[] {
-  const all = product.variants ?? [];
-  const inStock = all.filter((v) => v.stock > 0).map((v) => v.label);
+  const grouped = groupVariantsByLabel(product);
+  const inStock = grouped.filter((v) => v.stock > 0).map((v) => v.label);
   if (inStock.length) return inStock;
-  return all.map((v) => v.label);
+  return grouped.map((v) => v.label);
 }
 
 /** Only for products with no size/color options. */

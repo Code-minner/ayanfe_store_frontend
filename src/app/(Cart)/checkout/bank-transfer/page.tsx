@@ -14,6 +14,56 @@ import { addLocalOrder, mapApiStatus } from "@/data/orders";
 import { draftToShippingPayload, loadCheckoutDraft } from "@/lib/checkoutDraft";
 import { getShippingMethod } from "@/data/shipping";
 
+const COMPRESS_THRESHOLD_BYTES = 1.5 * 1024 * 1024;
+const MAX_RECEIPT_DIM = 1600;
+
+/**
+ * Downscale large JPEG/PNG/WEBP screenshots on-device so mobile uploads
+ * finish quickly on slow connections. Returns the original file for PDF/HEIC
+ * or if compression fails.
+ */
+async function compressReceiptIfNeeded(file: File): Promise<File> {
+  const mime = (file.type || "").toLowerCase();
+  const isCompressible =
+    mime === "image/jpeg" ||
+    mime === "image/jpg" ||
+    mime === "image/png" ||
+    mime === "image/webp";
+  if (!isCompressible || file.size <= COMPRESS_THRESHOLD_BYTES) return file;
+
+  try {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("decode failed"));
+        el.src = url;
+      });
+      const longest = Math.max(img.naturalWidth, img.naturalHeight);
+      const scale = longest > MAX_RECEIPT_DIM ? MAX_RECEIPT_DIM / longest : 1;
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.82)
+      );
+      if (!blob || blob.size >= file.size) return file;
+      const baseName = (file.name || "receipt").replace(/\.[^.]+$/, "");
+      return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return file;
+  }
+}
+
 function CopyButton({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
 
@@ -89,14 +139,26 @@ export default function BankTransferPage() {
       setFile(null);
       return;
     }
-    const okType = ["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(next.type);
-    const okSize = next.size <= 3 * 1024 * 1024;
+    const mime = (next.type || "").toLowerCase();
+    const okMime = [
+      "image/png",
+      "image/jpeg",
+      "image/jpg",
+      "image/webp",
+      "image/heic",
+      "image/heif",
+      "image/gif",
+      "application/pdf",
+    ].includes(mime);
+    const okExt = /\.(png|jpe?g|webp|heic|heif|gif|pdf)$/i.test(next.name || "");
+    const okType = okMime || ((!mime || mime === "application/octet-stream") && okExt);
+    const okSize = next.size <= 10 * 1024 * 1024;
     if (!okType) {
-      setError("Please upload a PNG or JPG file.");
+      setError("Please upload an image (PNG, JPG, WEBP, HEIC) or PDF receipt.");
       return;
     }
     if (!okSize) {
-      setError("File must be 3MB or smaller.");
+      setError("File must be 10MB or smaller.");
       return;
     }
     setFile(next);
@@ -121,6 +183,7 @@ export default function BankTransferPage() {
     setSubmitting(true);
     setError("");
     try {
+      const receiptToUpload = await compressReceiptIfNeeded(file);
       const { order } = await submitBankTransferOrder({
         email: draft.email.trim(),
         items: items.map((i) => ({
@@ -136,7 +199,7 @@ export default function BankTransferPage() {
         })),
         customerNote: draft.customerNote.trim() || undefined,
         shipping: draftToShippingPayload({ ...draft, shippingMethod }),
-        receipt: file,
+        receipt: receiptToUpload,
       });
 
       const invoice = order.invoiceNumber || order.id || order._id || "";
@@ -189,7 +252,14 @@ export default function BankTransferPage() {
         `/checkout/success?method=bank_transfer&invoice=${encodeURIComponent(invoice)}&email=${encodeURIComponent(order.email || draft.email.trim())}`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not submit payment proof. Please try again.");
+      const msg = err instanceof Error ? err.message : "";
+      if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+        setError(
+          "Network error while uploading your receipt. Please check your connection and try again."
+        );
+      } else {
+        setError(msg || "Could not submit payment proof. Please try again.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -279,7 +349,7 @@ export default function BankTransferPage() {
                   <p className="mt-3 text-sm text-neutral-700">
                     <span className="font-semibold text-[#4B0A6B]">Click to upload</span> or drag and drop
                   </p>
-                  <p className="mt-1 text-xs text-neutral-400">PNG, JPG (max. 3mb)</p>
+                  <p className="mt-1 text-xs text-neutral-400">PNG, JPG, HEIC, or PDF (max. 10MB)</p>
                   {file && (
                     <p className="mt-3 text-xs font-medium text-[#4B0A6B]">{file.name}</p>
                   )}
@@ -288,9 +358,12 @@ export default function BankTransferPage() {
                 <input
                   ref={inputRef}
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept="image/*,application/pdf,.heic,.heif,.pdf"
                   className="sr-only"
-                  onChange={(e) => acceptFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    acceptFile(e.target.files?.[0] ?? null);
+                    e.target.value = "";
+                  }}
                 />
 
                 {error && <p className="mt-3 text-xs text-red-600">{error}</p>}

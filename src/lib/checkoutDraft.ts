@@ -31,7 +31,7 @@ export const EMPTY_CHECKOUT_DRAFT: CheckoutDraft = {
 export function loadCheckoutDraft(): CheckoutDraft {
   if (typeof window === "undefined") return { ...EMPTY_CHECKOUT_DRAFT };
   try {
-    const raw = sessionStorage.getItem(KEY);
+    const raw = localStorage.getItem(KEY) ?? sessionStorage.getItem(KEY);
     if (!raw) return { ...EMPTY_CHECKOUT_DRAFT };
     return { ...EMPTY_CHECKOUT_DRAFT, ...(JSON.parse(raw) as Partial<CheckoutDraft>) };
   } catch {
@@ -40,11 +40,30 @@ export function loadCheckoutDraft(): CheckoutDraft {
 }
 
 export function saveCheckoutDraft(draft: CheckoutDraft) {
-  sessionStorage.setItem(KEY, JSON.stringify(draft));
+  const serialized = JSON.stringify(draft);
+  try {
+    localStorage.setItem(KEY, serialized);
+  } catch {
+    /* ignore */
+  }
+  try {
+    sessionStorage.setItem(KEY, serialized);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function clearCheckoutDraft() {
-  sessionStorage.removeItem(KEY);
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    /* ignore */
+  }
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function draftToShippingPayload(draft: CheckoutDraft) {

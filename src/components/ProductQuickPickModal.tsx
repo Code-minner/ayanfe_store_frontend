@@ -6,12 +6,14 @@ import { useEffect, useMemo, useState } from "react";
 import { useCart } from "@/context/CartContext";
 import type { Product } from "@/data/products";
 import {
+  allColorsAcrossGroups,
+  colorChoiceInGroup,
   colorDisplayName,
   colorsForSelection,
   colorSwatchBackground,
   flattenedColorsForProduct,
+  groupVariantsByLabel,
   productHasRealSizes,
-  stockForColorChoice,
   type FlatColorChoice,
 } from "@/data/products";
 import { formatNaira } from "@/lib/format";
@@ -43,14 +45,14 @@ export default function ProductQuickPickModal({
   onClose,
   onConfirm,
 }: Props) {
-  const variants = product.variants ?? [];
-  const hasSizes = variants.length > 0;
+  const groupedVariants = useMemo(() => groupVariantsByLabel(product), [product]);
+  const hasSizes = groupedVariants.length > 0;
   /** Real shoe/clothing sizes only. Fake "1" options stay hidden. */
   const showSizePicker = hasSizes && productHasRealSizes(product);
   const colorOnlyMode = hasSizes && !showSizePicker;
 
   const { choiceQuantity } = useCart();
-  const [variantId, setVariantId] = useState<string | undefined>();
+  const [selectedSizeKey, setSelectedSizeKey] = useState<string | undefined>();
   const [color, setColor] = useState<string | undefined>();
   const [qty, setQty] = useState(initialQty);
   const [error, setError] = useState("");
@@ -58,7 +60,7 @@ export default function ProductQuickPickModal({
 
   useEffect(() => {
     if (!open) return;
-    setVariantId(undefined);
+    setSelectedSizeKey(undefined);
     setColor(undefined);
     setQty(Math.max(1, initialQty));
     setError("");
@@ -79,51 +81,71 @@ export default function ProductQuickPickModal({
     };
   }, [open, onClose]);
 
-  const selected = useMemo(
-    () => (variantId ? variants.find((v) => v.id === variantId) : undefined),
-    [variants, variantId]
+  const selectedGroup = useMemo(
+    () => (selectedSizeKey ? groupedVariants.find((v) => v.key === selectedSizeKey) : undefined),
+    [groupedVariants, selectedSizeKey]
+  );
+
+  const allVariantColors = useMemo(
+    () => allColorsAcrossGroups(groupedVariants),
+    [groupedVariants]
   );
 
   const availableColors = useMemo((): FlatColorChoice[] => {
     if (colorOnlyMode) return flattenedColorsForProduct(product);
-    return colorsForSelection(product, selected);
-  }, [colorOnlyMode, product, selected]);
+    if (!hasSizes) return colorsForSelection(product, undefined);
+    if (selectedGroup) {
+      if (!allVariantColors.length) return selectedGroup.colors;
+      return allVariantColors.map((entry) => {
+        const hit = colorChoiceInGroup(selectedGroup, entry.color);
+        return hit
+          ? hit
+          : { color: entry.color, stock: 0, variantId: selectedGroup.variantId };
+      });
+    }
+    return allVariantColors;
+  }, [colorOnlyMode, hasSizes, product, selectedGroup, allVariantColors]);
   const hasColors = availableColors.length > 0;
-  const showColorPicker =
-    hasColors && (colorOnlyMode || !hasSizes || Boolean(selected));
+  const showColorPicker = hasColors;
 
-  useEffect(() => {
-    if (!color) return;
-    if (!availableColors.some((c) => c.color === color)) setColor(undefined);
-  }, [availableColors, color]);
-
-  const flatColor = colorOnlyMode
-    ? availableColors.find((c) => c.color === color)
+  const selectedColorChoice = color
+    ? colorOnlyMode
+      ? availableColors.find(
+          (c) => c.color.trim().toLowerCase() === color.trim().toLowerCase()
+        )
+      : selectedGroup
+        ? colorChoiceInGroup(selectedGroup, color)
+        : undefined
     : undefined;
-  const unitPrice = colorOnlyMode
-    ? flatColor?.price ?? product.price
+  const resolvedVariantId = colorOnlyMode
+    ? selectedColorChoice?.variantId
     : hasSizes
-      ? selected?.price ?? product.price
+      ? selectedColorChoice?.variantId ?? selectedGroup?.variantId
+      : undefined;
+  const unitPrice = colorOnlyMode
+    ? selectedColorChoice?.price ?? product.price
+    : hasSizes
+      ? selectedColorChoice?.price ?? selectedGroup?.price ?? product.price
       : product.price;
-  const needsSize = showSizePicker && !selected;
+  const needsSize = showSizePicker && !selectedGroup;
   const needsColor = showColorPicker && !color;
   const choiceReady = !needsSize && !needsColor;
   const choiceCap = colorOnlyMode
-    ? purchaseCap(flatColor?.stock ?? 0, flatColor?.maxPerOrder)
+    ? purchaseCap(selectedColorChoice?.stock ?? 0, selectedColorChoice?.maxPerOrder)
     : hasSizes
-      ? selected
+      ? selectedGroup
         ? purchaseCap(
             showColorPicker
-              ? stockForColorChoice(selected, color, selected.stock)
-              : selected.stock,
-            selected.maxPerOrder
+              ? selectedColorChoice?.stock ?? 0
+              : selectedGroup.stock,
+            selectedColorChoice?.maxPerOrder ?? selectedGroup.maxPerOrder
           )
         : 0
       : purchaseCap(product.stock ?? 0);
   const inCartForChoice = choiceReady
     ? choiceQuantity({
         productId: product.id,
-        variantId: hasSizes ? selected?.id ?? flatColor?.variantId : undefined,
+        variantId: resolvedVariantId,
         color,
       })
     : 0;
@@ -135,7 +157,7 @@ export default function ProductQuickPickModal({
       return;
     }
     setQty((q) => Math.min(Math.max(1, q), remaining));
-  }, [variantId, color, remaining]);
+  }, [selectedSizeKey, color, remaining]);
 
   if (!open) return null;
 
@@ -157,24 +179,19 @@ export default function ProductQuickPickModal({
       return;
     }
     const safeQty = Math.min(qty, remaining);
-    const resolvedVariantId = colorOnlyMode
-      ? flatColor?.variantId
-      : hasSizes
-        ? selected?.id
-        : undefined;
     const resolvedVariant = resolvedVariantId
-      ? variants.find((v) => v.id === resolvedVariantId)
+      ? (product.variants ?? []).find((v) => v.id === resolvedVariantId)
       : undefined;
     onConfirm({
       variantId: resolvedVariantId,
-      variantLabel: resolvedVariant?.label,
+      variantLabel: selectedGroup?.label ?? resolvedVariant?.label,
       color,
       price: unitPrice,
       maxStock: choiceCap,
       quantity: safeQty,
     });
     setJustAdded(`Added ${safeQty}`);
-    setVariantId(undefined);
+    setSelectedSizeKey(undefined);
     setColor(undefined);
     setQty(1);
   };
@@ -242,24 +259,26 @@ export default function ProductQuickPickModal({
                 role="radiogroup"
                 aria-label="Size"
               >
-                {variants.map((v) => {
-                  const selectedSize = selected?.id === v.id;
-                  const soldOut = v.stock <= 0;
+                {groupedVariants.map((v) => {
+                  const selectedSize = selectedGroup?.key === v.key;
+                  const stockForCurrentColor = color
+                    ? colorChoiceInGroup(v, color)?.stock ?? 0
+                    : v.stock;
+                  const soldOut = stockForCurrentColor <= 0;
                   return (
                     <button
-                      key={v.id}
+                      key={v.key}
                       type="button"
                       role="radio"
                       aria-checked={selectedSize}
                       aria-label={
                         soldOut
                           ? `${v.label}, sold out`
-                          : `${v.label}, ${v.stock} in stock`
+                          : `${v.label}, ${stockForCurrentColor} in stock`
                       }
-                      disabled={soldOut}
+                      disabled={soldOut && !selectedSize}
                       onClick={() => {
-                        setVariantId(v.id);
-                        setColor(undefined);
+                        setSelectedSizeKey(selectedSize ? undefined : v.key);
                         setError("");
                       }}
                       className={`flex min-h-[3.25rem] flex-col items-center justify-center rounded-xl border px-2 py-2 text-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -280,7 +299,7 @@ export default function ProductQuickPickModal({
                               : "text-neutral-500"
                         }`}
                       >
-                        {soldOut ? "Sold out" : `${v.stock} left`}
+                        {soldOut ? "Sold out" : `${stockForCurrentColor} left`}
                       </span>
                     </button>
                   );
@@ -314,12 +333,9 @@ export default function ProductQuickPickModal({
                           ? `${label}, sold out`
                           : `${label}, ${entry.stock} in stock`
                       }
-                      disabled={soldOut}
+                      disabled={soldOut && !selectedColor}
                       onClick={() => {
-                        setColor(entry.color);
-                        if (colorOnlyMode && entry.variantId) {
-                          setVariantId(entry.variantId);
-                        }
+                        setColor(selectedColor ? undefined : entry.color);
                         setError("");
                       }}
                       className={`inline-flex items-center gap-2 rounded-full border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
