@@ -109,11 +109,12 @@ function parseVariants(raw: ApiProduct["variants"]): ProductVariant[] {
         }
       }
       const stockFromColors = colorEntries.reduce((sum, c) => sum + c.stock, 0);
-      // Only replace size stock when colors were saved with per-color stock.
-      // Legacy string[] colors must keep the size stock or products look OOS.
-      const stock = hasStructuredColorStock
-        ? stockFromColors
-        : Math.max(0, Math.floor(v.stock));
+      const rawSizeStock = Math.max(0, Math.floor(v.stock));
+      // Only replace size stock when colors actually carry inventory.
+      // All-zero structured colors are legacy labels and must keep size stock,
+      // otherwise cart allows add but checkout says not available.
+      const usesColorInventory = hasStructuredColorStock && stockFromColors > 0;
+      const stock = usesColorInventory ? stockFromColors : rawSizeStock;
       const out: ProductVariant = {
         id: v.id,
         label: v.label,
@@ -123,7 +124,11 @@ function parseVariants(raw: ApiProduct["variants"]): ProductVariant[] {
       if (typeof v.maxPerOrder === "number" && v.maxPerOrder > 0) {
         out.maxPerOrder = Math.floor(v.maxPerOrder);
       }
-      if (colorEntries.length) out.colors = colorEntries;
+      if (usesColorInventory && colorEntries.length) out.colors = colorEntries;
+      else if (!usesColorInventory && colorEntries.length) {
+        // Keep color labels for the picker, but share size stock.
+        out.colors = colorEntries.map((c) => ({ ...c, stock: 0 }));
+      }
       return out;
     });
 }
