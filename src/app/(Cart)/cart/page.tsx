@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import SiteHeader from "@/components/SiteHeader";
 import Footer from "@/components/Footer";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -8,9 +9,11 @@ import CartItemRow from "@/components/cart/CartItemRow";
 import CartSummary from "@/components/cart/CartSummary";
 import ShippingMethodPicker from "@/components/cart/ShippingMethodPicker";
 import { useCart } from "@/context/CartContext";
+import { useCartStockGuard } from "@/hooks/useCartStockGuard";
 import { getShippingMethod } from "@/data/shipping";
 
 export default function CartPage() {
+  const router = useRouter();
   const {
     items,
     itemCount,
@@ -25,8 +28,16 @@ export default function CartPage() {
     removeItem,
     productQuantity,
   } = useCart();
+  const { checking, stockError, validate } = useCartStockGuard();
 
   const ship = getShippingMethod(shippingMethod);
+
+  const goCheckout = async () => {
+    if (items.length === 0 || checking) return;
+    const result = await validate();
+    if (!result.ok) return;
+    router.push("/checkout");
+  };
 
   return (
     <>
@@ -40,6 +51,12 @@ export default function CartPage() {
               <h1 className="text-xl font-semibold text-neutral-900 sm:text-2xl">
                 Cart ({itemCount})
               </h1>
+
+              {stockError && (
+                <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  {stockError}
+                </p>
+              )}
 
               {items.length === 0 ? (
                 <div className="py-16 text-center">
@@ -73,9 +90,9 @@ export default function CartPage() {
               shippingFee={shippingFee}
               shippingLabel={ship.title}
               total={total}
-              primaryLabel="Proceed to checkout"
-              primaryHref="/checkout"
-              primaryDisabled={items.length === 0}
+              primaryLabel={checking ? "Checking stock..." : "Proceed to checkout"}
+              onPrimary={() => void goCheckout()}
+              primaryDisabled={items.length === 0 || checking}
               showContinueShopping
             >
               {items.length > 0 && (

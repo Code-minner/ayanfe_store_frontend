@@ -1,7 +1,57 @@
 import type { Product, ProductVariant } from "@/data/products";
 import { optimizeImage } from "@/lib/format";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api";
+const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api").replace(
+  /\/$/,
+  ""
+);
+
+export function isLikelyNetworkFailure(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /failed to fetch|networkerror|load failed|fetch failed|aborted|timeout|network request failed/i.test(
+    msg
+  );
+}
+
+export function friendlyNetworkMessage(action = "reach the store server"): string {
+  return `Could not ${action}. The server may be waking up after idle time, or your connection dropped. Wait a few seconds and try again.`;
+}
+
+/**
+ * Fetch with short retries for Render free-tier cold starts.
+ * Avoids raw "Failed to fetch" / localhost:4000 confusion on checkout.
+ */
+async function fetchWithRetry(
+  input: string,
+  init?: RequestInit,
+  opts?: { retries?: number; timeoutMs?: number }
+): Promise<Response> {
+  const retries = opts?.retries ?? 2;
+  const timeoutMs = opts?.timeoutMs ?? 25000;
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(input, { ...init, signal: ctrl.signal });
+      clearTimeout(timer);
+      return res;
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+
+  if (isLikelyNetworkFailure(lastErr)) {
+    throw new Error(friendlyNetworkMessage("reach the store server"));
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(friendlyNetworkMessage());
+}
 
 export type PaymentConfig = {
   bank: {
@@ -193,10 +243,14 @@ export async function apiFetchProductsPage(opts?: {
   qs.set("page", String(opts?.page ?? 1));
   qs.set("limit", String(opts?.limit ?? 24));
 
-  const res = await fetch(`${API_URL}/products?${qs}`, {
-    // Always hit the live API so landing/shop never stick on an empty build-time cache.
-    cache: "no-store",
-  });
+  const res = await fetchWithRetry(
+    `${API_URL}/products?${qs}`,
+    {
+      // Always hit the live API so landing/shop never stick on an empty build-time cache.
+      cache: "no-store",
+    },
+    { retries: 2, timeoutMs: 20000 }
+  );
   if (!res.ok) throw new Error("Could not load products");
   const data = (await res.json()) as {
     products: ApiProduct[];
@@ -248,7 +302,11 @@ async function parseJson(res: Response) {
 }
 
 export async function fetchPaymentConfig(): Promise<PaymentConfig> {
-  const res = await fetch(`${API_URL}/checkout/payment-config`, { cache: "no-store" });
+  const res = await fetchWithRetry(
+    `${API_URL}/checkout/payment-config`,
+    { cache: "no-store" },
+    { retries: 2, timeoutMs: 20000 }
+  );
   if (!res.ok) throw new Error("Could not load payment settings");
   return res.json();
 }
@@ -419,6 +477,76 @@ function guestAuthHeaders(): HeadersInit {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+export type CartStockIssue = {
+  productId?: string;
+  variantId?: string;
+  size?: string;
+  color?: string;
+  name: string;
+  message: string;
+  available: number;
+  requested: number;
+};
+
+/** Live stock check against the same rules checkout uses. */
+export async function apiValidateCartStock(items: CheckoutItemInput[]) {
+  try {
+    const res = await fetchWithRetry(
+      `${API_URL}/checkout/validate-stock`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+        cache: "no-store",
+      },
+      { retries: 2, timeoutMs: 25000 }
+    );
+    const data = await parseJson(res);
+    if (res.status === 404) {
+      // Older backend deploy without this route: do not hard-block checkout UI.
+      return { ok: true, issues: [] as CartStockIssue[], message: null };
+    }
+    if (!res.ok) throw new Error(data.message || "Could not check stock");
+    return data as {
+      ok: boolean;
+      issues: CartStockIssue[];
+      message: string | null;
+    };
+  } catch (err) {
+    if (isLikelyNetworkFailure(err)) {
+      throw new Error(friendlyNetworkMessage("check stock"));
+    }
+    throw err;
+  }
+}
+
+export function cartItemsForStockCheck(
+  items: {
+    productId: string;
+    variantId?: string;
+    name: string;
+    image: string;
+    price: number;
+    quantity: number;
+    color?: string;
+    size?: string;
+    variantLabel?: string;
+    brand?: string;
+  }[]
+): CheckoutItemInput[] {
+  return items.map((i) => ({
+    productId: i.productId,
+    variantId: i.variantId,
+    name: i.name,
+    image: i.image,
+    price: i.price,
+    quantity: i.quantity,
+    color: i.color,
+    size: i.size || i.variantLabel,
+    brand: i.brand,
+  }));
+}
+
 export async function submitBankTransferOrder(input: {
   email: string;
   items: CheckoutItemInput[];
@@ -433,24 +561,36 @@ export async function submitBankTransferOrder(input: {
   if (input.shipping) form.append("shipping", JSON.stringify(input.shipping));
   form.append("receipt", input.receipt);
 
-  const res = await fetch(`${API_URL}/checkout/bank-transfer`, {
-    method: "POST",
-    headers: guestAuthHeaders(),
-    body: form,
-  });
+  try {
+    const res = await fetchWithRetry(
+      `${API_URL}/checkout/bank-transfer`,
+      {
+        method: "POST",
+        headers: guestAuthHeaders(),
+        body: form,
+      },
+      // Receipt uploads need a longer window + cold-start retries.
+      { retries: 2, timeoutMs: 90000 }
+    );
 
-  const data = await parseJson(res);
-  if (!res.ok) throw new Error(data.message || "Could not submit order");
-  return data as {
-    order: {
-      id: string;
-      _id?: string;
-      invoiceNumber?: string;
-      status: string;
-      total: number;
-      email: string;
+    const data = await parseJson(res);
+    if (!res.ok) throw new Error(data.message || "Could not submit order");
+    return data as {
+      order: {
+        id: string;
+        _id?: string;
+        invoiceNumber?: string;
+        status: string;
+        total: number;
+        email: string;
+      };
     };
-  };
+  } catch (err) {
+    if (isLikelyNetworkFailure(err)) {
+      throw new Error(friendlyNetworkMessage("upload your payment proof"));
+    }
+    throw err;
+  }
 }
 
 export type CheckoutOrder = {
@@ -482,17 +622,28 @@ export async function createPaystackOrder(input: {
   customerNote?: string;
   shipping?: CheckoutShippingInput;
 }) {
-  const res = await fetch(`${API_URL}/checkout/paystack`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...guestAuthHeaders(),
-    },
-    body: JSON.stringify(input),
-  });
-  const data = await parseJson(res);
-  if (!res.ok) throw new Error(data.message || "Could not create order");
-  return data as { order: CheckoutOrder };
+  try {
+    const res = await fetchWithRetry(
+      `${API_URL}/checkout/paystack`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...guestAuthHeaders(),
+        },
+        body: JSON.stringify(input),
+      },
+      { retries: 2, timeoutMs: 30000 }
+    );
+    const data = await parseJson(res);
+    if (!res.ok) throw new Error(data.message || "Could not create order");
+    return data as { order: CheckoutOrder };
+  } catch (err) {
+    if (isLikelyNetworkFailure(err)) {
+      throw new Error(friendlyNetworkMessage("start Paystack checkout"));
+    }
+    throw err;
+  }
 }
 
 export async function initializePaystack(orderId: string, callbackUrl: string) {

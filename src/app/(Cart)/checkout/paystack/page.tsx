@@ -14,6 +14,7 @@ import {
   loadCheckoutDraft,
 } from "@/lib/checkoutDraft";
 import { getShippingMethod } from "@/data/shipping";
+import { useCartStockGuard } from "@/hooks/useCartStockGuard";
 
 export default function PaystackCheckoutPage() {
   const router = useRouter();
@@ -23,6 +24,7 @@ export default function PaystackCheckoutPage() {
   const [error, setError] = useState("");
   const ship = getShippingMethod(shippingMethod);
   const fullName = [draft.firstName, draft.lastName].filter(Boolean).join(" ").trim();
+  const { checking, stockError, validate } = useCartStockGuard();
 
   useEffect(() => {
     if (items.length === 0) router.replace("/cart");
@@ -37,11 +39,21 @@ export default function PaystackCheckoutPage() {
       setError("Missing checkout email. Go back and complete billing details.");
       return;
     }
-    if (items.length === 0) return;
+    if (items.length === 0 || checking) return;
 
     setSubmitting(true);
     setError("");
     try {
+      const stock = await validate();
+      if (!stock.ok) {
+        setError(
+          stock.issues[0]?.message ||
+            "This item is out of stock. Go back to cart and choose another size or product before paying."
+        );
+        setSubmitting(false);
+        return;
+      }
+
       const { order } = await createPaystackOrder({
         email: draft.email.trim(),
         items: items.map((i) => ({
@@ -149,19 +161,31 @@ export default function PaystackCheckoutPage() {
               )}
             </dl>
 
-            {error && (
+            {(error || stockError) && (
               <p className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
-                {error}
+                {error || stockError}
               </p>
+            )}
+            {stockError && (
+              <Link
+                href="/cart"
+                className="mt-3 inline-flex text-sm font-semibold text-[#4B0A6B] underline"
+              >
+                Back to cart to update items
+              </Link>
             )}
 
             <button
               type="button"
-              onClick={handlePay}
-              disabled={submitting}
+              onClick={() => void handlePay()}
+              disabled={submitting || checking || Boolean(stockError)}
               className="mt-6 w-full rounded-full bg-[#4B0A6B] px-6 py-3 text-sm font-medium text-white transition-opacity disabled:opacity-60"
             >
-              {submitting ? "Redirecting to Paystack..." : `Pay ${formatNaira(total)}`}
+              {checking
+                ? "Checking stock..."
+                : submitting
+                  ? "Redirecting to Paystack..."
+                  : `Pay ${formatNaira(total)}`}
             </button>
           </div>
         </div>

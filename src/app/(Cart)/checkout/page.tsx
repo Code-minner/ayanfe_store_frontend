@@ -12,6 +12,7 @@ import { useAuth } from "@/context/AuthContext";
 import type { PaymentMethod } from "@/data/payment";
 import { NIGERIA_STATES, getShippingMethod } from "@/data/shipping";
 import { fetchPaymentConfig } from "@/lib/api";
+import { useCartStockGuard } from "@/hooks/useCartStockGuard";
 import {
   loadCheckoutDraft,
   saveCheckoutDraft,
@@ -54,6 +55,7 @@ export default function CheckoutPage() {
   const [enabled, setEnabled] = useState<PaymentMethod[]>(["bank_transfer"]);
   const [draft, setDraft] = useState<CheckoutDraft>(() => loadCheckoutDraft());
   const [error, setError] = useState("");
+  const { checking, stockError, validate } = useCartStockGuard();
 
   useEffect(() => {
     if (items.length === 0) router.replace("/cart");
@@ -94,8 +96,8 @@ export default function CheckoutPage() {
     setDraft((prev) => ({ ...prev, [key]: value }));
   };
 
-  const handlePay = () => {
-    if (items.length === 0) return;
+  const handlePay = async () => {
+    if (items.length === 0 || checking) return;
 
     if (!draft.email.trim() || !draft.email.includes("@")) {
       setError("Enter a valid email so we can confirm your order.");
@@ -118,6 +120,15 @@ export default function CheckoutPage() {
         setError("Add your waybill order numbers in the note section.");
         return;
       }
+    }
+
+    const stock = await validate();
+    if (!stock.ok) {
+      setError(
+        stock.issues[0]?.message ||
+          "Some items are out of stock. Update your cart before paying."
+      );
+      return;
     }
 
     const nextDraft = { ...draft, shippingMethod };
@@ -312,9 +323,9 @@ export default function CheckoutPage() {
                   })}
                 </ul>
 
-                {error && (
+                {(error || stockError) && (
                   <p className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
-                    {error}
+                    {error || stockError}
                   </p>
                 )}
               </section>
@@ -327,9 +338,14 @@ export default function CheckoutPage() {
               shippingFee={shippingFee}
               shippingLabel={ship.title}
               total={total}
-              onPay={handlePay}
+              onPay={() => void handlePay()}
+              payDisabled={checking || items.length === 0}
               payLabel={
-                method === "bank_transfer" ? "Continue to bank transfer" : "Pay with Paystack"
+                checking
+                  ? "Checking stock..."
+                  : method === "bank_transfer"
+                    ? "Continue to bank transfer"
+                    : "Pay with Paystack"
               }
             />
           </div>

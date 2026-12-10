@@ -13,6 +13,7 @@ import { fetchPaymentConfig, submitBankTransferOrder } from "@/lib/api";
 import { addLocalOrder, mapApiStatus } from "@/data/orders";
 import { draftToShippingPayload, loadCheckoutDraft } from "@/lib/checkoutDraft";
 import { getShippingMethod } from "@/data/shipping";
+import { useCartStockGuard } from "@/hooks/useCartStockGuard";
 
 const COMPRESS_THRESHOLD_BYTES = 1.5 * 1024 * 1024;
 const MAX_RECEIPT_DIM = 1600;
@@ -109,6 +110,7 @@ export default function BankTransferPage() {
   const [draft] = useState(() => loadCheckoutDraft());
   const [bank, setBank] = useState<BankTransferDetails>(BANK_TRANSFER);
   const ship = getShippingMethod(shippingMethod);
+  const { checking, stockError, validate } = useCartStockGuard();
 
   useEffect(() => {
     if (submitting) return;
@@ -183,6 +185,16 @@ export default function BankTransferPage() {
     setSubmitting(true);
     setError("");
     try {
+      const stock = await validate();
+      if (!stock.ok) {
+        setError(
+          stock.issues[0]?.message ||
+            "This item is out of stock. Go back to cart and choose another size or product before paying."
+        );
+        setSubmitting(false);
+        return;
+      }
+
       const receiptToUpload = await compressReceiptIfNeeded(file);
       const { order } = await submitBankTransferOrder({
         email: draft.email.trim(),
@@ -253,9 +265,10 @@ export default function BankTransferPage() {
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
-      if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+      if (/failed to fetch|networkerror|load failed|waking up|reach the store|upload your payment proof/i.test(msg)) {
         setError(
-          "Network error while uploading your receipt. Please check your connection and try again."
+          msg ||
+            "Could not upload your payment proof. The server may be waking up. Wait a few seconds and try again."
         );
       } else {
         setError(msg || "Could not submit payment proof. Please try again.");
@@ -366,16 +379,32 @@ export default function BankTransferPage() {
                   }}
                 />
 
-                {error && <p className="mt-3 text-xs text-red-600">{error}</p>}
+                {(error || stockError) && (
+                  <p className="mt-3 text-xs text-red-600" role="alert">
+                    {error || stockError}
+                  </p>
+                )}
+                {stockError && (
+                  <Link
+                    href="/cart"
+                    className="mt-3 inline-flex text-xs font-semibold text-[#4B0A6B] underline"
+                  >
+                    Back to cart to update items
+                  </Link>
+                )}
               </div>
 
               <button
                 type="button"
-                onClick={handlePaid}
-                disabled={submitting}
+                onClick={() => void handlePaid()}
+                disabled={submitting || checking || Boolean(stockError)}
                 className="mt-6 flex w-full items-center justify-center rounded-xl bg-[#4B0A6B] px-5 py-3.5 text-sm font-bold uppercase tracking-wide text-white transition-colors hover:bg-[#3a0854] disabled:opacity-60"
               >
-                {submitting ? "Submitting for confirmation..." : "Submit for confirmation"}
+                {checking
+                  ? "Checking stock..."
+                  : submitting
+                    ? "Submitting for confirmation..."
+                    : "Submit for confirmation"}
               </button>
             </section>
           </div>

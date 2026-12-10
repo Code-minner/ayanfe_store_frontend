@@ -63,6 +63,19 @@ interface CartContextValue {
   decrement: (id: string) => void;
   removeItem: (id: string) => void;
   clearCart: () => void;
+  /**
+   * Apply live stock from checkout validate:
+   * available 0 -> remove line; else cap qty + maxStock.
+   */
+  reconcileStock: (
+    issues: {
+      productId?: string;
+      variantId?: string;
+      size?: string;
+      color?: string;
+      available: number;
+    }[]
+  ) => { removed: number; reduced: number };
   /** Total units of a product across sizes/colors. */
   productQuantity: (productId: string) => number;
   /** Units already in cart for one size/color choice. */
@@ -288,6 +301,66 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const clearCart = () => setItems([]);
 
+  const reconcileStock = (
+    issues: {
+      productId?: string;
+      variantId?: string;
+      size?: string;
+      color?: string;
+      available: number;
+    }[]
+  ) => {
+    let removed = 0;
+    let reduced = 0;
+    if (!issues.length) return { removed, reduced };
+
+    const norm = (s?: string) => (s || "").trim().toLowerCase();
+    const matches = (
+      item: CartItem,
+      issue: {
+        productId?: string;
+        variantId?: string;
+        size?: string;
+        color?: string;
+      }
+    ) => {
+      if (issue.productId && item.productId !== issue.productId) return false;
+      if (issue.variantId && item.variantId && item.variantId !== issue.variantId) {
+        // Still allow size match when variant ids drifted after merges.
+        const itemSize = norm(item.size || item.variantLabel);
+        const issueSize = norm(issue.size);
+        if (!issueSize || itemSize !== issueSize) return false;
+      } else if (issue.size) {
+        const itemSize = norm(item.size || item.variantLabel);
+        if (itemSize && itemSize !== norm(issue.size)) return false;
+      }
+      if (norm(issue.color) && norm(item.color) !== norm(issue.color)) return false;
+      return true;
+    };
+
+    setItems((prev) => {
+      let next = [...prev];
+      for (const issue of issues) {
+        const available = Math.max(0, Math.floor(issue.available || 0));
+        next = next.flatMap((item) => {
+          if (!matches(item, issue)) return [item];
+          if (available <= 0) {
+            removed += 1;
+            return [];
+          }
+          if (item.quantity > available) {
+            reduced += 1;
+            return [{ ...item, quantity: available, maxStock: available }];
+          }
+          return [{ ...item, maxStock: available }];
+        });
+      }
+      return next;
+    });
+
+    return { removed, reduced };
+  };
+
   const value = useMemo(() => {
     const listSubtotal = roundMoney(
       items.reduce((sum, i) => sum + i.price * i.quantity, 0)
@@ -312,6 +385,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       decrement,
       removeItem,
       clearCart,
+      reconcileStock,
       productQuantity: (productId: string) => productQtyInCart(items, productId),
       choiceQuantity: (opts: {
         productId: string;
