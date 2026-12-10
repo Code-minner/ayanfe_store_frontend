@@ -144,21 +144,22 @@ export default function BankTransferPage() {
       return;
     }
     const mime = (next.type || "").toLowerCase();
-    const okMime = [
-      "image/png",
-      "image/jpeg",
-      "image/jpg",
-      "image/webp",
-      "image/heic",
-      "image/heif",
-      "image/gif",
-      "application/pdf",
-    ].includes(mime);
-    const okExt = /\.(png|jpe?g|webp|heic|heif|gif|pdf)$/i.test(next.name || "");
-    const okType = okMime || ((!mime || mime === "application/octet-stream") && okExt);
+    const name = next.name || "";
+    const okExt =
+      /\.(png|jpe?g|jfif|webp|heic|heif|gif|bmp|tif|tiff|avif|svg|pdf)$/i.test(name);
+    // Accept every image/* from phones, PDFs, or files with image/pdf extensions.
+    const okType =
+      mime.startsWith("image/") ||
+      mime === "application/pdf" ||
+      mime === "application/x-pdf" ||
+      okExt ||
+      ((!mime ||
+        mime === "application/octet-stream" ||
+        mime === "binary/octet-stream") &&
+        okExt);
     const okSize = next.size <= 10 * 1024 * 1024;
     if (!okType) {
-      setError("Please upload an image (PNG, JPG, WEBP, HEIC) or PDF receipt.");
+      setError("Please upload an image or PDF of your payment receipt.");
       return;
     }
     if (!okSize) {
@@ -371,7 +372,7 @@ export default function BankTransferPage() {
                   <p className="mt-3 text-sm text-neutral-700">
                     <span className="font-semibold text-[#4B0A6B]">Click to upload</span> or drag and drop
                   </p>
-                  <p className="mt-1 text-xs text-neutral-400">PNG, JPG, HEIC, or PDF (max. 10MB)</p>
+                  <p className="mt-1 text-xs text-neutral-400">Any image or PDF (max. 10MB)</p>
                   {file && (
                     <p className="mt-3 text-xs font-medium text-[#4B0A6B]">{file.name}</p>
                   )}
@@ -380,7 +381,7 @@ export default function BankTransferPage() {
                 <input
                   ref={inputRef}
                   type="file"
-                  accept="image/*,application/pdf,.heic,.heif,.pdf"
+                  accept="image/*,application/pdf,.png,.jpg,.jpeg,.jfif,.webp,.heic,.heif,.gif,.bmp,.tif,.tiff,.avif,.pdf"
                   className="sr-only"
                   onChange={(e) => {
                     acceptFile(e.target.files?.[0] ?? null);
