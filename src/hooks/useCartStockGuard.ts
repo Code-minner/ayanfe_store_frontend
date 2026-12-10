@@ -9,6 +9,7 @@ import {
   isLikelyNetworkFailure,
   type CartStockIssue,
 } from "@/lib/api";
+import { getCheckoutSessionId } from "@/lib/checkoutSession";
 
 /**
  * Live stock guard for cart / checkout.
@@ -30,7 +31,10 @@ export function useCartStockGuard(opts?: { auto?: boolean }) {
 
     setChecking(true);
     try {
-      const result = await apiValidateCartStock(cartItemsForStockCheck(items));
+      const result = await apiValidateCartStock(
+        cartItemsForStockCheck(items),
+        getCheckoutSessionId()
+      );
       setIssues(result.issues || []);
       if (!result.ok && result.issues?.length) {
         reconcileStock(result.issues);

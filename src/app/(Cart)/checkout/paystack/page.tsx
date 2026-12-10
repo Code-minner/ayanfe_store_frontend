@@ -15,6 +15,7 @@ import {
 } from "@/lib/checkoutDraft";
 import { getShippingMethod } from "@/data/shipping";
 import { useCartStockGuard } from "@/hooks/useCartStockGuard";
+import { useCheckoutStockHold } from "@/hooks/useCheckoutStockHold";
 
 export default function PaystackCheckoutPage() {
   const router = useRouter();
@@ -24,7 +25,8 @@ export default function PaystackCheckoutPage() {
   const [error, setError] = useState("");
   const ship = getShippingMethod(shippingMethod);
   const fullName = [draft.firstName, draft.lastName].filter(Boolean).join(" ").trim();
-  const { checking, stockError, validate } = useCartStockGuard();
+  const { checking, stockError, validate } = useCartStockGuard({ auto: false });
+  const { holding, holdError, holdLabel, reserve } = useCheckoutStockHold();
 
   useEffect(() => {
     if (items.length === 0) router.replace("/cart");
@@ -50,6 +52,13 @@ export default function PaystackCheckoutPage() {
           stock.issues[0]?.message ||
             "This item is out of stock. Go back to cart and choose another size or product before paying."
         );
+        setSubmitting(false);
+        return;
+      }
+
+      const held = await reserve();
+      if (!held.ok) {
+        setError(holdError || "Could not keep this item reserved. Please try again.");
         setSubmitting(false);
         return;
       }
@@ -161,12 +170,17 @@ export default function PaystackCheckoutPage() {
               )}
             </dl>
 
-            {(error || stockError) && (
-              <p className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
-                {error || stockError}
+            {holdLabel && !holdError && (
+              <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                {holdLabel}
               </p>
             )}
-            {stockError && (
+            {(error || stockError || holdError) && (
+              <p className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+                {error || stockError || holdError}
+              </p>
+            )}
+            {(stockError || holdError) && (
               <Link
                 href="/cart"
                 className="mt-3 inline-flex text-sm font-semibold text-[#4B0A6B] underline"
@@ -178,11 +192,13 @@ export default function PaystackCheckoutPage() {
             <button
               type="button"
               onClick={() => void handlePay()}
-              disabled={submitting || checking || Boolean(stockError)}
+              disabled={
+                submitting || checking || holding || Boolean(stockError) || Boolean(holdError)
+              }
               className="mt-6 w-full rounded-full bg-[#4B0A6B] px-6 py-3 text-sm font-medium text-white transition-opacity disabled:opacity-60"
             >
-              {checking
-                ? "Checking stock..."
+              {checking || holding
+                ? "Reserving stock..."
                 : submitting
                   ? "Redirecting to Paystack..."
                   : `Pay ${formatNaira(total)}`}

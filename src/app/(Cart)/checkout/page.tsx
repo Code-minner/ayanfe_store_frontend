@@ -13,6 +13,7 @@ import type { PaymentMethod } from "@/data/payment";
 import { NIGERIA_STATES, getShippingMethod } from "@/data/shipping";
 import { fetchPaymentConfig } from "@/lib/api";
 import { useCartStockGuard } from "@/hooks/useCartStockGuard";
+import { useCheckoutStockHold } from "@/hooks/useCheckoutStockHold";
 import {
   loadCheckoutDraft,
   saveCheckoutDraft,
@@ -56,6 +57,7 @@ export default function CheckoutPage() {
   const [draft, setDraft] = useState<CheckoutDraft>(() => loadCheckoutDraft());
   const [error, setError] = useState("");
   const { checking, stockError, validate } = useCartStockGuard();
+  const { holding, holdError, holdLabel, reserve } = useCheckoutStockHold();
 
   useEffect(() => {
     if (items.length === 0) router.replace("/cart");
@@ -128,6 +130,12 @@ export default function CheckoutPage() {
         stock.issues[0]?.message ||
           "Some items are out of stock. Update your cart before paying."
       );
+      return;
+    }
+
+    const held = await reserve();
+    if (!held.ok) {
+      setError(holdError || "Could not reserve these items. Please try again.");
       return;
     }
 
@@ -323,9 +331,14 @@ export default function CheckoutPage() {
                   })}
                 </ul>
 
-                {(error || stockError) && (
+                {holdLabel && !holdError && (
+                  <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                    {holdLabel}
+                  </p>
+                )}
+                {(error || stockError || holdError) && (
                   <p className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
-                    {error || stockError}
+                    {error || stockError || holdError}
                   </p>
                 )}
               </section>
@@ -339,10 +352,10 @@ export default function CheckoutPage() {
               shippingLabel={ship.title}
               total={total}
               onPay={() => void handlePay()}
-              payDisabled={checking || items.length === 0}
+              payDisabled={checking || holding || items.length === 0}
               payLabel={
-                checking
-                  ? "Checking stock..."
+                checking || holding
+                  ? "Reserving stock..."
                   : method === "bank_transfer"
                     ? "Continue to bank transfer"
                     : "Pay with Paystack"

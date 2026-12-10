@@ -14,6 +14,7 @@ import { addLocalOrder, mapApiStatus } from "@/data/orders";
 import { draftToShippingPayload, loadCheckoutDraft } from "@/lib/checkoutDraft";
 import { getShippingMethod } from "@/data/shipping";
 import { useCartStockGuard } from "@/hooks/useCartStockGuard";
+import { useCheckoutStockHold } from "@/hooks/useCheckoutStockHold";
 
 const COMPRESS_THRESHOLD_BYTES = 1.5 * 1024 * 1024;
 const MAX_RECEIPT_DIM = 1600;
@@ -110,7 +111,8 @@ export default function BankTransferPage() {
   const [draft] = useState(() => loadCheckoutDraft());
   const [bank, setBank] = useState<BankTransferDetails>(BANK_TRANSFER);
   const ship = getShippingMethod(shippingMethod);
-  const { checking, stockError, validate } = useCartStockGuard();
+  const { checking, stockError, validate } = useCartStockGuard({ auto: false });
+  const { holding, holdError, holdLabel, reserve } = useCheckoutStockHold();
 
   useEffect(() => {
     if (submitting) return;
@@ -191,6 +193,13 @@ export default function BankTransferPage() {
           stock.issues[0]?.message ||
             "This item is out of stock. Go back to cart and choose another size or product before paying."
         );
+        setSubmitting(false);
+        return;
+      }
+
+      const held = await reserve();
+      if (!held.ok) {
+        setError(holdError || "Could not keep this item reserved. Please try again.");
         setSubmitting(false);
         return;
       }
@@ -379,12 +388,17 @@ export default function BankTransferPage() {
                   }}
                 />
 
-                {(error || stockError) && (
-                  <p className="mt-3 text-xs text-red-600" role="alert">
-                    {error || stockError}
+                {holdLabel && !holdError && (
+                  <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                    {holdLabel}
                   </p>
                 )}
-                {stockError && (
+                {(error || stockError || holdError) && (
+                  <p className="mt-3 text-xs text-red-600" role="alert">
+                    {error || stockError || holdError}
+                  </p>
+                )}
+                {(stockError || holdError) && (
                   <Link
                     href="/cart"
                     className="mt-3 inline-flex text-xs font-semibold text-[#4B0A6B] underline"
@@ -397,11 +411,13 @@ export default function BankTransferPage() {
               <button
                 type="button"
                 onClick={() => void handlePaid()}
-                disabled={submitting || checking || Boolean(stockError)}
+                disabled={
+                  submitting || checking || holding || Boolean(stockError) || Boolean(holdError)
+                }
                 className="mt-6 flex w-full items-center justify-center rounded-xl bg-[#4B0A6B] px-5 py-3.5 text-sm font-bold uppercase tracking-wide text-white transition-colors hover:bg-[#3a0854] disabled:opacity-60"
               >
-                {checking
-                  ? "Checking stock..."
+                {checking || holding
+                  ? "Reserving stock..."
                   : submitting
                     ? "Submitting for confirmation..."
                     : "Submit for confirmation"}

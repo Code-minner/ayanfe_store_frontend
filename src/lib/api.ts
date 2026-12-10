@@ -488,15 +488,26 @@ export type CartStockIssue = {
   requested: number;
 };
 
+function checkoutSessionHeaders(sessionId?: string): HeadersInit {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (sessionId) headers["X-Checkout-Session"] = sessionId;
+  return headers;
+}
+
 /** Live stock check against the same rules checkout uses. */
-export async function apiValidateCartStock(items: CheckoutItemInput[]) {
+export async function apiValidateCartStock(
+  items: CheckoutItemInput[],
+  sessionId?: string
+) {
   try {
     const res = await fetchWithRetry(
       `${API_URL}/checkout/validate-stock`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items }),
+        headers: checkoutSessionHeaders(sessionId),
+        body: JSON.stringify({ items, sessionId }),
         cache: "no-store",
       },
       { retries: 2, timeoutMs: 25000 }
@@ -547,6 +558,38 @@ export function cartItemsForStockCheck(
   }));
 }
 
+/** Reserve cart stock for 5 minutes while the shopper completes payment. */
+export async function apiHoldCheckoutStock(
+  items: CheckoutItemInput[],
+  sessionId: string
+) {
+  try {
+    const res = await fetchWithRetry(
+      `${API_URL}/checkout/hold`,
+      {
+        method: "POST",
+        headers: checkoutSessionHeaders(sessionId),
+        body: JSON.stringify({ items, sessionId }),
+        cache: "no-store",
+      },
+      { retries: 2, timeoutMs: 25000 }
+    );
+    const data = await parseJson(res);
+    if (!res.ok) throw new Error(data.message || "Could not reserve stock");
+    return data as {
+      ok: boolean;
+      holdMinutes: number;
+      expiresAt: string;
+      message?: string;
+    };
+  } catch (err) {
+    if (isLikelyNetworkFailure(err)) {
+      throw new Error(friendlyNetworkMessage("reserve your items"));
+    }
+    throw err;
+  }
+}
+
 export async function submitBankTransferOrder(input: {
   email: string;
   items: CheckoutItemInput[];
@@ -562,11 +605,21 @@ export async function submitBankTransferOrder(input: {
   form.append("receipt", input.receipt);
 
   try {
+    const sessionId =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem("ayanfe-checkout-session") || ""
+        : "";
+    const headers: HeadersInit = {
+      ...guestAuthHeaders(),
+      ...(sessionId ? { "X-Checkout-Session": sessionId } : {}),
+    };
+    if (sessionId) form.append("sessionId", sessionId);
+
     const res = await fetchWithRetry(
       `${API_URL}/checkout/bank-transfer`,
       {
         method: "POST",
-        headers: guestAuthHeaders(),
+        headers,
         body: form,
       },
       // Receipt uploads need a longer window + cold-start retries.
@@ -623,6 +676,10 @@ export async function createPaystackOrder(input: {
   shipping?: CheckoutShippingInput;
 }) {
   try {
+    const sessionId =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem("ayanfe-checkout-session") || ""
+        : "";
     const res = await fetchWithRetry(
       `${API_URL}/checkout/paystack`,
       {
@@ -630,8 +687,9 @@ export async function createPaystackOrder(input: {
         headers: {
           "Content-Type": "application/json",
           ...guestAuthHeaders(),
+          ...(sessionId ? { "X-Checkout-Session": sessionId } : {}),
         },
-        body: JSON.stringify(input),
+        body: JSON.stringify({ ...input, sessionId }),
       },
       { retries: 2, timeoutMs: 30000 }
     );
