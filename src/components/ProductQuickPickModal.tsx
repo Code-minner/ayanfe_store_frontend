@@ -47,9 +47,11 @@ export default function ProductQuickPickModal({
 }: Props) {
   const groupedVariants = useMemo(() => groupVariantsByLabel(product), [product]);
   const hasSizes = groupedVariants.length > 0;
-  /** Real shoe/clothing sizes only. Fake "1" options stay hidden. */
+  /** Real shoe/clothing sizes only. Fake "1" / "Glass" options stay hidden. */
   const showSizePicker = hasSizes && productHasRealSizes(product);
   const colorOnlyMode = hasSizes && !showSizePicker;
+  const soleSize =
+    showSizePicker && groupedVariants.length === 1 ? groupedVariants[0] : null;
 
   const { choiceQuantity } = useCart();
   const [selectedSizeKey, setSelectedSizeKey] = useState<string | undefined>();
@@ -60,12 +62,12 @@ export default function ProductQuickPickModal({
 
   useEffect(() => {
     if (!open) return;
-    setSelectedSizeKey(undefined);
+    setSelectedSizeKey(soleSize?.key);
     setColor(undefined);
     setQty(Math.max(1, initialQty));
     setError("");
     setJustAdded("");
-  }, [open, product.id, initialQty]);
+  }, [open, product.id, initialQty, soleSize?.key]);
 
   useEffect(() => {
     if (!open) return;
@@ -191,7 +193,7 @@ export default function ProductQuickPickModal({
       quantity: safeQty,
     });
     setJustAdded(`Added ${safeQty}`);
-    setSelectedSizeKey(undefined);
+    if (!soleSize) setSelectedSizeKey(undefined);
     setColor(undefined);
     setQty(1);
   };
@@ -249,7 +251,7 @@ export default function ProductQuickPickModal({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-5">
-          {showSizePicker ? (
+          {showSizePicker && !soleSize ? (
             <div>
               <p className="text-sm font-medium text-neutral-800">
                 Size <span className="text-red-600">*</span>

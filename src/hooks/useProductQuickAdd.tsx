@@ -69,8 +69,8 @@ export function useProductQuickAdd() {
         }
         toast(
           result.atLimit
-            ? "Added. Limit reached for that size/color. You can still pick another."
-            : "Added. You can pick another size or color.",
+            ? "Added to cart. Limit reached for that size/color."
+            : "Added to cart",
           "success"
         );
         // Keep popup open so they can add a different size/color (limits are per choice).
