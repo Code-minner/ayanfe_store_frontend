@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import SiteHeader from "@/components/SiteHeader";
@@ -29,6 +30,16 @@ export default function CartPage() {
     productQuantity,
   } = useCart();
   const { checking, stockError, validate } = useCartStockGuard();
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    if (!checking) {
+      setSlow(false);
+      return;
+    }
+    const t = window.setTimeout(() => setSlow(true), 5000);
+    return () => window.clearTimeout(t);
+  }, [checking]);
 
   const ship = getShippingMethod(shippingMethod);
 
@@ -51,6 +62,12 @@ export default function CartPage() {
               <h1 className="text-xl font-semibold text-neutral-900 sm:text-2xl">
                 Cart ({itemCount})
               </h1>
+
+              {checking && slow && (
+                <p className="mt-4 rounded-xl border border-[#E8D5EF] bg-[#F8F1FA] px-4 py-3 text-sm text-[#4B0A6B]">
+                  Loading, this can take up to a minute. Please keep this page open.
+                </p>
+              )}
 
               {stockError && (
                 <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -90,7 +107,9 @@ export default function CartPage() {
               shippingFee={shippingFee}
               shippingLabel={ship.title}
               total={total}
-              primaryLabel={checking ? "Checking stock..." : "Proceed to checkout"}
+              primaryLabel={
+                checking ? (slow ? "Loading..." : "Checking stock...") : "Proceed to checkout"
+              }
               onPrimary={() => void goCheckout()}
               primaryDisabled={items.length === 0 || checking}
               showContinueShopping

@@ -13,6 +13,18 @@ export function isLikelyNetworkFailure(err: unknown): boolean {
   );
 }
 
+let warmStarted = false;
+
+/**
+ * Wake the API early (Render free plan sleeps when idle) so it is ready by
+ * the time the shopper reaches cart / checkout. Once per page load.
+ */
+export function warmApi() {
+  if (warmStarted || typeof window === "undefined") return;
+  warmStarted = true;
+  void fetch(`${API_URL}/health`, { cache: "no-store" }).catch(() => {});
+}
+
 export function friendlyNetworkMessage(action = "reach the store server"): string {
   return `Could not ${action}. The server may be waking up after idle time, or your connection dropped. Wait a few seconds and try again.`;
 }
