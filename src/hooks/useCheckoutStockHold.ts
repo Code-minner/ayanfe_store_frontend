@@ -7,6 +7,7 @@ import {
   cartItemsForStockCheck,
   friendlyNetworkMessage,
   isLikelyNetworkFailure,
+  untilReachable,
 } from "@/lib/api";
 import { getCheckoutSessionId } from "@/lib/checkoutSession";
 
@@ -29,9 +30,8 @@ export function useCheckoutStockHold() {
     }
     setHolding(true);
     try {
-      const result = await apiHoldCheckoutStock(
-        cartItemsForStockCheck(items),
-        getCheckoutSessionId()
+      const result = await untilReachable(() =>
+        apiHoldCheckoutStock(cartItemsForStockCheck(items), getCheckoutSessionId())
       );
       setExpiresAt(result.expiresAt);
       setHoldError("");

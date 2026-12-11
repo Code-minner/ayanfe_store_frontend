@@ -7,6 +7,7 @@ import {
   cartItemsForStockCheck,
   friendlyNetworkMessage,
   isLikelyNetworkFailure,
+  untilReachable,
   type CartStockIssue,
 } from "@/lib/api";
 import { getCheckoutSessionId } from "@/lib/checkoutSession";
@@ -22,7 +23,7 @@ export function useCartStockGuard(opts?: { auto?: boolean }) {
   const [issues, setIssues] = useState<CartStockIssue[]>([]);
   const ranForKey = useRef("");
 
-  const validate = useCallback(async () => {
+  const validate = useCallback(async (opts?: { quietNetworkError?: boolean }) => {
     if (items.length === 0) {
       setIssues([]);
       setStockError("");
@@ -31,10 +32,10 @@ export function useCartStockGuard(opts?: { auto?: boolean }) {
 
     setChecking(true);
     try {
-      const result = await apiValidateCartStock(
-        cartItemsForStockCheck(items),
-        getCheckoutSessionId()
-      );
+      const check = () =>
+        apiValidateCartStock(cartItemsForStockCheck(items), getCheckoutSessionId());
+      // Shopper tapped checkout: keep loading and retry instead of erroring.
+      const result = opts?.quietNetworkError ? await check() : await untilReachable(check);
       setIssues(result.issues || []);
       if (!result.ok && result.issues?.length) {
         reconcileStock(result.issues);
@@ -62,7 +63,12 @@ export function useCartStockGuard(opts?: { auto?: boolean }) {
       setStockError("");
       return { ok: true as const, issues: [] as CartStockIssue[] };
     } catch (err) {
-      const msg = isLikelyNetworkFailure(err)
+      const network = isLikelyNetworkFailure(err);
+      // Background check on page load: stay quiet; the checkout button checks again.
+      if (network && opts?.quietNetworkError) {
+        return { ok: false as const, issues: [] as CartStockIssue[] };
+      }
+      const msg = network
         ? friendlyNetworkMessage("check stock")
         : err instanceof Error
           ? err.message
@@ -88,7 +94,7 @@ export function useCartStockGuard(opts?: { auto?: boolean }) {
       .join("|");
     if (key === ranForKey.current) return;
     ranForKey.current = key;
-    void validate();
+    void validate({ quietNetworkError: true });
   }, [items, opts?.auto, validate]);
 
   return { checking, stockError, issues, validate, setStockError };

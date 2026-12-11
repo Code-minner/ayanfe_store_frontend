@@ -6,7 +6,11 @@ const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api")
   ""
 );
 
+/** Server unreachable (sleeping, offline, timed out), as opposed to an API error. */
+export class NetworkError extends Error {}
+
 export function isLikelyNetworkFailure(err: unknown): boolean {
+  if (err instanceof NetworkError) return true;
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return /failed to fetch|networkerror|load failed|fetch failed|aborted|timeout|network request failed/i.test(
     msg
@@ -25,8 +29,25 @@ export function warmApi() {
   void fetch(`${API_URL}/health`, { cache: "no-store" }).catch(() => {});
 }
 
+/**
+ * Keep retrying a call while the network/server is unreachable (e.g. a sleeping
+ * server waking up), so shoppers see "Loading..." instead of an error.
+ * Real API errors (sold out, invalid cart) are thrown straight away.
+ */
+export async function untilReachable<T>(fn: () => Promise<T>, maxWaitMs = 180000): Promise<T> {
+  const deadline = Date.now() + maxWaitMs;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err) || Date.now() + 3000 > deadline) throw err;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
 export function friendlyNetworkMessage(action = "reach the store server"): string {
-  return `Could not ${action}. The server may be waking up after idle time, or your connection dropped. Wait a few seconds and try again.`;
+  return `Could not ${action}. Please try again.`;
 }
 
 /**
@@ -60,9 +81,9 @@ async function fetchWithRetry(
   }
 
   if (isLikelyNetworkFailure(lastErr)) {
-    throw new Error(friendlyNetworkMessage("reach the store server"));
+    throw new NetworkError(friendlyNetworkMessage("reach the store server"));
   }
-  throw lastErr instanceof Error ? lastErr : new Error(friendlyNetworkMessage());
+  throw lastErr instanceof Error ? lastErr : new NetworkError(friendlyNetworkMessage());
 }
 
 export type PaymentConfig = {
@@ -537,7 +558,7 @@ export async function apiValidateCartStock(
     };
   } catch (err) {
     if (isLikelyNetworkFailure(err)) {
-      throw new Error(friendlyNetworkMessage("check stock"));
+      throw new NetworkError(friendlyNetworkMessage("check stock"));
     }
     throw err;
   }
@@ -596,7 +617,7 @@ export async function apiHoldCheckoutStock(
     };
   } catch (err) {
     if (isLikelyNetworkFailure(err)) {
-      throw new Error(friendlyNetworkMessage("reserve your items"));
+      throw new NetworkError(friendlyNetworkMessage("reserve your items"));
     }
     throw err;
   }
@@ -652,7 +673,7 @@ export async function submitBankTransferOrder(input: {
     };
   } catch (err) {
     if (isLikelyNetworkFailure(err)) {
-      throw new Error(friendlyNetworkMessage("upload your payment proof"));
+      throw new NetworkError(friendlyNetworkMessage("upload your payment proof"));
     }
     throw err;
   }
@@ -710,7 +731,7 @@ export async function createPaystackOrder(input: {
     return data as { order: CheckoutOrder };
   } catch (err) {
     if (isLikelyNetworkFailure(err)) {
-      throw new Error(friendlyNetworkMessage("start Paystack checkout"));
+      throw new NetworkError(friendlyNetworkMessage("start Paystack checkout"));
     }
     throw err;
   }
